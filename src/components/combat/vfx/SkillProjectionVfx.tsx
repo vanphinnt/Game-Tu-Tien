@@ -1,13 +1,19 @@
 import React from 'react';
 import { ELEMENT_VFX_REGISTRY } from '../../../data/visualRegistry';
-import type { ChoreographyBeat, ChoreographyPhase } from '../../../engine/combatAnimationDirector';
+import {
+  type ChoreographyBeat,
+  type ChoreographyPhase,
+  resolveCinematicHierarchyTier,
+} from '../../../engine/combatAnimationDirector';
+import { ElementalFormationLayer } from './ElementalFormationLayer';
 
 /**
- * Directional stage-level choreography VFX:
- * - Subtle arena dim & rotating Xianxia spell formation during Charge / Ultimate / Combo / Boss Phase
- * - Stage-responsive projection lanes spanning actual caster -> target positions on both mobile & desktop
- * - Phase-locked CSS custom properties (`--vfx-charge-ms`, `--vfx-attack-ms`, `--vfx-impact-ms`)
- * Strictly pointer-events-none and layered behind top/bottom HUD.
+ * Combat VFX v2.0 — Stage Projection, Elemental Formation & Cinematic Layers
+ * - Layer 1 (Projectile Layer): Pixel-crisp directional Fireball, Sword Qi, Flying Swords,
+ *   Lightning Bolt, Ice Lance, Wind Blade, Poison Venom Orb, Cone Breath, Eruption, Homing Wisps.
+ * - Layer 3 (Elemental Formation Layer): 11 unique elemental geometric Bagua formations.
+ * - Layer 4 (Cinematic Layer): Strict 5-tier hierarchy (basic < normal < high < ultimate < boss/tribulation).
+ * Strictly pointer-events-none and layered behind HUD/Floating Callouts.
  */
 export const SkillProjectionVfx: React.FC<{
   beat: ChoreographyBeat | null;
@@ -17,28 +23,31 @@ export const SkillProjectionVfx: React.FC<{
   if (!beat || phase === 'idle' || phase === 'recovery') return null;
 
   const { vfxProfile, casterSide, targetSide, timings } = beat;
+  const hierarchyTier = resolveCinematicHierarchyTier(beat);
   const el = (ELEMENT_VFX_REGISTRY[vfxProfile.element] ?? ELEMENT_VFX_REGISTRY.Vô).palette;
   const secEl = vfxProfile.secondaryElement
     ? (ELEMENT_VFX_REGISTRY[vfxProfile.secondaryElement] ?? ELEMENT_VFX_REGISTRY.Vô).palette
     : el;
   const isFromLeft = casterSide !== 'enemy';
+
+  // Layer 4 Cinematic triggers strictly governed by 5-tier hierarchy
   const showUltimateOverlay =
     !minimalMode &&
-    (vfxProfile.isUltimate || vfxProfile.isCombo || beat.cinematic !== null) &&
+    (hierarchyTier === 'ultimate' || hierarchyTier === 'boss_tribulation') &&
     (phase === 'charge' || phase === 'attack' || phase === 'impact');
   const showChargeCircle =
     !minimalMode &&
-    (phase === 'charge' || (phase === 'attack' && vfxProfile.isUltimate)) &&
-    (!vfxProfile.isPhysical || vfxProfile.isUltimate || vfxProfile.isCombo);
+    (phase === 'charge' || (phase === 'attack' && hierarchyTier === 'ultimate')) &&
+    (!vfxProfile.isPhysical || hierarchyTier === 'ultimate' || hierarchyTier === 'boss_tribulation');
   const showProjection = phase === 'attack' || (phase === 'impact' && !minimalMode);
   const showImpactFlash = !minimalMode && phase === 'impact' && !vfxProfile.isSupport;
 
-  // Responsive horizontal lane boundaries aligned to actual caster/target anchor percentages
+  // Responsive horizontal lane boundaries aligned to side-view caster/target actor anchors
   const leftLanePct =
     casterSide === 'companion'
-      ? '30%'
+      ? '31%'
       : casterSide === 'enemy' && targetSide === 'companion'
-        ? '28%'
+        ? '29%'
         : '18%';
   const rightLanePct = '18%';
   const chargeCircleAnchor =
@@ -67,55 +76,45 @@ export const SkillProjectionVfx: React.FC<{
   return (
     <div
       key={`proj-${beat.beatId}`}
+      data-vfx-tier={hierarchyTier}
       className="pointer-events-none absolute inset-0 z-[13] overflow-hidden"
       style={timingVars}
       aria-hidden="true"
     >
-      {/* 1. Dramatic Backdrop Dim for Ultimates / Combo / Boss Phase (never obscures HUD) */}
+      {/* LAYER 4 — Dramatic Backdrop Dim for Ultimates / Combo / Boss / Tribulation */}
       {showUltimateOverlay && (
         <div
           className="animate-cinematic-dim absolute inset-0 transition-opacity duration-200"
           style={{
-            background: `radial-gradient(circle at ${isFromLeft ? '30%' : '70%'} 56%, ${el.glow} 0%, rgba(5,7,11,0.62) 62%, rgba(4,5,8,0.78) 100%)`,
+            background: `radial-gradient(circle at ${isFromLeft ? '30%' : '70%'} 56%, ${el.glow} 0%, rgba(5,7,11,0.62) 62%, rgba(4,5,8,0.82) 100%)`,
           }}
         />
       )}
 
-      {/* 2. Floating Xianxia Spell Circle / Bagua Sigil during Charge */}
+      {/* LAYER 3 — Distinct 11-Element Pixel Formation Circle during Charge */}
       {showChargeCircle && (
         <div
           className={`animate-spell-circle absolute top-[54%] h-32 w-32 -translate-y-1/2 sm:h-44 sm:w-44 ${chargeCircleAnchor}`}
         >
-          <svg viewBox="0 0 120 120" className="h-full w-full drop-shadow-[0_0_16px_rgba(255,255,255,0.35)]">
-            <circle cx="60" cy="60" r="54" fill="none" stroke={el.primary} strokeWidth="2" strokeDasharray="8 5" opacity="0.85" />
-            <circle cx="60" cy="60" r="42" fill="none" stroke={el.bright} strokeWidth="1.5" opacity="0.9" />
-            <polygon
-              points="60,12 102,84 18,84"
-              fill="none"
-              stroke={el.bright}
-              strokeWidth="1.4"
-              opacity="0.72"
-            />
-            <polygon
-              points="60,108 18,36 102,36"
-              fill="none"
-              stroke={vfxProfile.isCombo ? secEl.bright : el.primary}
-              strokeWidth="1.4"
-              opacity="0.72"
-            />
-            <circle cx="60" cy="60" r="14" fill={el.glow} stroke="#ffffff" strokeWidth="1.2" />
-          </svg>
+          <ElementalFormationLayer
+            element={vfxProfile.element}
+            secondaryElement={vfxProfile.secondaryElement}
+            isCombo={vfxProfile.isCombo}
+            isUltimate={vfxProfile.isUltimate}
+            isPoisonFlavored={vfxProfile.isPoisonFlavored}
+            className="h-full w-full"
+          />
         </div>
       )}
 
-      {/* 3. Ultimate / Combo / Boss Phase Banner (compact top-stage callout, never blocks actors or HUD) */}
+      {/* LAYER 4 — Ultimate / Combo / Boss Phase / Tribulation Banner (compact top-stage callout) */}
       {beat.cinematic && (phase === 'charge' || phase === 'attack') && !minimalMode && (
         <div className="animate-cinematic-banner absolute inset-x-4 top-3 z-20 flex justify-center">
           <div
             className="rounded-lg border px-4 py-1 text-center backdrop-blur-sm"
             style={{
               borderColor: `${el.bright}88`,
-              background: `linear-gradient(90deg, rgba(10,12,16,0.2) 0%, rgba(15,18,24,0.88) 25%, rgba(15,18,24,0.88) 75%, rgba(10,12,16,0.2) 100%)`,
+              background: `linear-gradient(90deg, rgba(10,12,16,0.2) 0%, rgba(15,18,24,0.9) 25%, rgba(15,18,24,0.9) 75%, rgba(10,12,16,0.2) 100%)`,
               boxShadow: `0 0 24px ${el.glow}`,
             }}
           >
@@ -129,10 +128,10 @@ export const SkillProjectionVfx: React.FC<{
         </div>
       )}
 
-      {/* 4. Directional Projections & Weapon Motion Trails */}
+      {/* LAYER 1 — Directional Pixel Projectiles & Weapon Motion Trails */}
       {showProjection && !vfxProfile.isSupport && (
         <>
-          {/* Sword / Blade Crescent Slash Wave anchored at target contact zone */}
+          {/* Sword Qi / Blade Crescent Slash Wave */}
           {(vfxProfile.projectileKind === 'slash_wave' ||
             vfxProfile.family === 'slash_sword' ||
             vfxProfile.family === 'slash_blade' ||
@@ -142,7 +141,7 @@ export const SkillProjectionVfx: React.FC<{
                 isFromLeft ? 'animate-slash-arc-right' : 'animate-slash-arc-left'
               }`}
             >
-              <svg viewBox="0 0 100 100" className="h-full w-full">
+              <svg viewBox="0 0 100 100" shapeRendering="crispEdges" className="pixel-art h-full w-full">
                 <path
                   d={
                     isFromLeft
@@ -151,7 +150,7 @@ export const SkillProjectionVfx: React.FC<{
                   }
                   fill={el.bright}
                   stroke="#ffffff"
-                  strokeWidth="1.5"
+                  strokeWidth="1.8"
                   style={{ filter: `drop-shadow(0 0 12px ${el.primary})` }}
                 />
                 {vfxProfile.family === 'slash_blade' && (
@@ -174,9 +173,9 @@ export const SkillProjectionVfx: React.FC<{
             <div className="pointer-events-none absolute top-[50%] h-24" style={laneStyle}>
               <div className={`absolute inset-0 ${isFromLeft ? 'animate-lane-travel-right' : 'animate-lane-travel-left'}`}>
                 <div className={`h-24 w-32 sm:w-44 ${isFromLeft ? '' : 'ml-auto'}`}>
-                  <svg viewBox="0 0 120 60" className="h-full w-full drop-shadow-[0_0_12px_rgba(255,255,255,0.65)]">
+                  <svg viewBox="0 0 120 60" shapeRendering="crispEdges" className="pixel-art h-full w-full drop-shadow-[0_0_12px_rgba(255,255,255,0.65)]">
                     {[12, 28, 44].map((yy, idx) => (
-                      <g key={yy} transform={isFromLeft ? undefined : `translate(120, 0) scale(-1, 1)`}>
+                      <g key={yy} transform={isFromLeft ? undefined : 'translate(120, 0) scale(-1, 1)'}>
                         <polygon
                           points={`10,${yy} ${84 - idx * 8},${yy - 3} 108,${yy} ${84 - idx * 8},${yy + 3}`}
                           fill={idx === 1 ? '#ffffff' : el.bright}
@@ -192,15 +191,21 @@ export const SkillProjectionVfx: React.FC<{
             </div>
           )}
 
-          {/* Spear Lance Thrust spanning caster -> target lane */}
+          {/* Spear Lance / Ice Crystal Lance spanning caster -> target lane */}
           {vfxProfile.projectileKind === 'spear_lance' && (
             <div className="pointer-events-none absolute top-[56%] h-12" style={laneStyle}>
               <div className={`absolute inset-0 ${isFromLeft ? 'animate-lane-travel-right' : 'animate-lane-travel-left'}`}>
                 <div className={`h-12 w-36 sm:w-52 ${isFromLeft ? '' : 'ml-auto'}`}>
-                  <svg viewBox="0 0 140 24" className="h-full w-full">
+                  <svg viewBox="0 0 140 24" shapeRendering="crispEdges" className="pixel-art h-full w-full">
                     <g transform={isFromLeft ? undefined : 'translate(140,0) scale(-1,1)'}>
-                      <rect x="0" y="10" width="110" height="4" fill={el.primary} opacity="0.8" />
-                      <polygon points="95,3 140,12 95,21 106,12" fill="#ffffff" stroke={el.bright} strokeWidth="1.5" />
+                      <rect x="0" y="10" width="108" height="4" fill={el.primary} opacity="0.82" />
+                      <polygon points="94,2 140,12 94,22 106,12" fill="#ffffff" stroke={el.bright} strokeWidth="1.5" />
+                      {vfxProfile.element === 'Băng' && (
+                        <>
+                          <polygon points="62,4 80,12 62,20 70,12" fill={el.bright} opacity="0.85" />
+                          <polygon points="32,6 46,12 32,18 38,12" fill={el.primary} opacity="0.7" />
+                        </>
+                      )}
                     </g>
                   </svg>
                 </div>
@@ -216,11 +221,11 @@ export const SkillProjectionVfx: React.FC<{
             <div
               className={`absolute top-[55%] h-24 w-24 sm:h-36 sm:w-36 ${targetAnchorClass} -translate-y-1/2 animate-qi-shock-ring`}
             >
-              <svg viewBox="0 0 80 80" className="h-full w-full">
+              <svg viewBox="0 0 80 80" shapeRendering="crispEdges" className="pixel-art h-full w-full">
                 {vfxProfile.family === 'strike_palm' ? (
                   <circle cx="40" cy="40" r="30" fill={el.glow} stroke="#ffffff" strokeWidth="2.5" strokeDasharray="10 4" />
                 ) : vfxProfile.family === 'strike_kick' ? (
-                  <path d="M12,60 Q48,14 72,26" fill="none" stroke="#ffffff" strokeWidth="5" strokeLinecap="round" />
+                  <path d="M12,60 Q48,14 72,26" fill="none" stroke="#ffffff" strokeWidth="5" strokeLinecap="square" />
                 ) : (
                   <>
                     <circle cx="40" cy="40" r="24" fill="none" stroke={el.bright} strokeWidth="3.5" />
@@ -231,53 +236,93 @@ export const SkillProjectionVfx: React.FC<{
             </div>
           )}
 
-          {/* Magic Energy Orb spanning caster -> target lane */}
+          {/* Fireball / Poison Orb / Pixel Energy Orb spanning caster -> target lane */}
           {vfxProfile.projectileKind === 'energy_orb' && (
-            <div className="pointer-events-none absolute top-[55%] h-14" style={laneStyle}>
+            <div className="pointer-events-none absolute top-[54%] h-16" style={laneStyle}>
               <div className={`absolute inset-0 ${isFromLeft ? 'animate-lane-travel-right' : 'animate-lane-travel-left'}`}>
-                <div
-                  className={`h-14 w-24 rounded-full blur-[1px] sm:h-16 sm:w-32 ${isFromLeft ? '' : 'ml-auto'}`}
-                  style={{
-                    background: `radial-gradient(circle at ${isFromLeft ? '72%' : '28%'} 50%, #ffffff 0%, ${el.bright} 32%, ${el.primary} 65%, transparent 100%)`,
-                    boxShadow: `0 0 24px ${el.primary}`,
-                  }}
-                />
+                <div className={`h-16 w-28 sm:w-36 ${isFromLeft ? '' : 'ml-auto'}`}>
+                  <svg viewBox="0 0 64 32" shapeRendering="crispEdges" className="pixel-art h-full w-full" style={{ filter: `drop-shadow(0 0 12px ${el.primary})` }}>
+                    <g transform={isFromLeft ? undefined : 'translate(64,0) scale(-1,1)'}>
+                      {/* Trailing elemental tail */}
+                      <rect x="2" y="13" width="24" height="6" fill={el.primary} opacity="0.55" />
+                      <rect x="12" y="9" width="22" height="14" fill={el.primary} opacity="0.78" />
+                      {/* Inner comet core */}
+                      <rect x="26" y="7" width="18" height="18" fill={vfxProfile.isPoisonFlavored ? '#72f09a' : el.bright} />
+                      <rect x="34" y="10" width="14" height="12" fill="#ffffff" />
+                      <rect x="46" y="13" width="8" height="6" fill="#ffffff" />
+                    </g>
+                  </svg>
+                </div>
               </div>
             </div>
           )}
 
-          {/* High-Energy Beam / Thunder Pillar spanning caster -> target */}
+          {/* Jagged Lightning Bolt / High-Energy Beam spanning caster -> target */}
           {vfxProfile.projectileKind === 'beam' && (
-            <div
-              className="animate-beam-sweep absolute top-[53%] h-10 -translate-y-1/2 sm:h-14"
-              style={{
-                ...laneStyle,
-                background: `linear-gradient(180deg, transparent 0%, ${el.primary}cc 22%, #ffffff 50%, ${el.primary}cc 78%, transparent 100%)`,
-                boxShadow: `0 0 28px ${el.primary}, 0 0 12px #ffffff`,
-              }}
-            />
+            vfxProfile.element === 'Lôi' ? (
+              <div className="animate-beam-sweep pointer-events-none absolute top-[53%] h-16 -translate-y-1/2" style={laneStyle}>
+                <svg viewBox="0 0 240 40" preserveAspectRatio="none" shapeRendering="crispEdges" className="pixel-art h-full w-full" style={{ filter: `drop-shadow(0 0 14px ${el.primary})` }}>
+                  <polyline
+                    points="0,20 35,10 68,28 106,8 144,30 182,12 214,22 240,18"
+                    fill="none"
+                    stroke={el.primary}
+                    strokeWidth="8"
+                  />
+                  <polyline
+                    points="0,20 35,10 68,28 106,8 144,30 182,12 214,22 240,18"
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth="3.5"
+                  />
+                </svg>
+              </div>
+            ) : (
+              <div
+                className="animate-beam-sweep absolute top-[53%] h-10 -translate-y-1/2 sm:h-14"
+                style={{
+                  ...laneStyle,
+                  background: `linear-gradient(180deg, transparent 0%, ${el.primary}cc 22%, #ffffff 50%, ${el.primary}cc 78%, transparent 100%)`,
+                  boxShadow: `0 0 28px ${el.primary}, 0 0 12px #ffffff`,
+                }}
+              />
+            )
           )}
 
-          {/* Conical Breath / Wind-Water Wave */}
+          {/* Conical Breath / Wind Blade Wave */}
           {vfxProfile.projectileKind === 'cone_wave' && (
-            <div
-              className="animate-cone-blast absolute top-[54%] h-28 -translate-y-1/2 sm:h-36"
-              style={{
-                ...laneStyle,
-                clipPath: isFromLeft
-                  ? 'polygon(0% 45%, 100% 6%, 100% 94%, 0% 55%)'
-                  : 'polygon(100% 45%, 0% 6%, 0% 94%, 100% 55%)',
-                background: `linear-gradient(${isFromLeft ? '90deg' : '270deg'}, #ffffff 0%, ${el.bright}cc 35%, ${el.primary}88 80%, transparent 100%)`,
-              }}
-            />
+            vfxProfile.element === 'Phong' ? (
+              <div className="pointer-events-none absolute top-[50%] h-24" style={laneStyle}>
+                <div className={`absolute inset-0 ${isFromLeft ? 'animate-lane-travel-right' : 'animate-lane-travel-left'}`}>
+                  <div className={`h-24 w-28 sm:w-36 ${isFromLeft ? '' : 'ml-auto'}`}>
+                    <svg viewBox="0 0 60 60" shapeRendering="crispEdges" className="pixel-art h-full w-full" style={{ filter: `drop-shadow(0 0 10px ${el.primary})` }}>
+                      <g transform={isFromLeft ? undefined : 'translate(60,0) scale(-1,1)'}>
+                        <path d="M12,6 Q52,30 14,54 Q36,30 12,6 Z" fill={el.bright} stroke="#ffffff" strokeWidth="1.5" />
+                        <path d="M4,14 Q36,30 6,46 Q22,30 4,14 Z" fill={el.primary} opacity="0.72" />
+                      </g>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div
+                className="animate-cone-blast absolute top-[54%] h-28 -translate-y-1/2 sm:h-36"
+                style={{
+                  ...laneStyle,
+                  clipPath: isFromLeft
+                    ? 'polygon(0% 45%, 100% 6%, 100% 94%, 0% 55%)'
+                    : 'polygon(100% 45%, 0% 6%, 0% 94%, 100% 55%)',
+                  background: `linear-gradient(${isFromLeft ? '90deg' : '270deg'}, #ffffff 0%, ${el.bright}cc 35%, ${el.primary}88 80%, transparent 100%)`,
+                }}
+              />
+            )
           )}
 
-          {/* Ground Eruption Beneath Target */}
+          {/* Ground Eruption Beneath Target (anchored at feet ground plane) */}
           {vfxProfile.projectileKind === 'eruption' && (
             <div
-              className={`animate-elem-spike absolute bottom-8 h-36 w-32 sm:h-52 sm:w-48 ${targetAnchorClass}`}
+              className={`animate-elem-spike absolute bottom-5 h-36 w-32 sm:h-52 sm:w-48 ${targetAnchorClass}`}
             >
-              <svg viewBox="0 0 100 100" className="h-full w-full drop-shadow-[0_0_14px_rgba(0,0,0,0.65)]">
+              <svg viewBox="0 0 100 100" shapeRendering="crispEdges" className="pixel-art h-full w-full drop-shadow-[0_0_14px_rgba(0,0,0,0.65)]">
                 <polygon points="15,96 28,42 40,96" fill={el.deep} stroke={el.bright} strokeWidth="1.5" />
                 <polygon points="35,96 52,14 68,96" fill={el.primary} stroke="#ffffff" strokeWidth="1.5" />
                 <polygon points="62,96 76,38 89,96" fill={el.deep} stroke={el.bright} strokeWidth="1.5" />
@@ -298,9 +343,9 @@ export const SkillProjectionVfx: React.FC<{
                   }}
                 >
                   <div
-                    className={`h-4 w-12 rounded-full ${isFromLeft ? '' : 'ml-auto'}`}
+                    className={`h-4 w-12 rounded-none ${isFromLeft ? '' : 'ml-auto'}`}
                     style={{
-                      background: `radial-gradient(circle, #ffffff 10%, ${el.bright} 55%, ${el.primary} 100%)`,
+                      background: `linear-gradient(${isFromLeft ? '90deg' : '270deg'}, transparent 0%, ${el.primary} 40%, ${el.bright} 75%, #ffffff 100%)`,
                       boxShadow: `0 0 12px ${el.primary}`,
                     }}
                   />
@@ -322,7 +367,7 @@ export const SkillProjectionVfx: React.FC<{
           {/* Dual-Element Combo Crest Convergence */}
           {vfxProfile.projectileKind === 'dual_crest' && (
             <div className="animate-combo-converge absolute left-1/2 top-[52%] h-32 w-32 -translate-x-1/2 -translate-y-1/2 sm:h-48 sm:w-48">
-              <svg viewBox="0 0 100 100" className="h-full w-full">
+              <svg viewBox="0 0 100 100" shapeRendering="crispEdges" className="pixel-art h-full w-full">
                 <circle cx="50" cy="50" r="44" fill="none" stroke={el.bright} strokeWidth="3" />
                 <circle cx="50" cy="50" r="32" fill="none" stroke={secEl.bright} strokeWidth="2.5" strokeDasharray="6 4" />
                 <path d="M50,10 A40,40 0 0,1 50,90 A20,20 0 0,0 50,50 A20,20 0 0,1 50,10 Z" fill={el.primary} opacity="0.7" />
@@ -333,14 +378,14 @@ export const SkillProjectionVfx: React.FC<{
         </>
       )}
 
-      {/* 5. Impact Atmospheric Stage Flash & Poison Venom Ring */}
+      {/* Atmospheric Impact Flash & Poison Venom Ring */}
       {showImpactFlash && (
         <>
           <div
             className="animate-elem-flash absolute inset-0"
             style={{
               background:
-                beat.isCrit || vfxProfile.isUltimate || vfxProfile.isCombo
+                beat.isCrit || hierarchyTier === 'ultimate' || hierarchyTier === 'boss_tribulation'
                   ? `radial-gradient(circle at ${isFromLeft ? '76%' : '24%'} 58%, ${el.glow} 0%, transparent 64%)`
                   : `linear-gradient(${isFromLeft ? '90deg' : '270deg'}, transparent 32%, ${el.glow} 100%)`,
             }}

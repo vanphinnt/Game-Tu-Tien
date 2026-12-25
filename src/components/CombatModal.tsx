@@ -32,10 +32,13 @@ import {
   type CombatActionHint,
   type FloatingDamageCallout,
   adaptCombatStateTransition,
+  computeEmitterTimeline,
   getDefaultIdlePose,
   isReducedMotionPreferred,
   loadSavedAnimationSpeed,
+  resolveActorClipForPhase,
   resolveActorPoseForPhase,
+  resolveCameraDirective,
   saveAnimationSpeed,
 } from '../engine/combatAnimationDirector';
 import { computeElementInteraction, getSkillElements } from '../engine/combatCore';
@@ -63,7 +66,14 @@ import {
   resolveArenaBackdropId,
   resolveCreatureArchetypeId,
 } from '../data/visualRegistry';
-import { CultivatorSprite, EnemySprite, getActorMotionClass, getElementColor } from './BattleActors';
+import {
+  BossRenderer,
+  CompanionRenderer,
+  CultivatorRenderer,
+  MonsterRenderer,
+  getActorMotionClass,
+  getElementColor,
+} from './BattleActors';
 import {
   AmbientQiField,
   ElementalImpactVfx,
@@ -73,7 +83,7 @@ import {
 import { CombatParticleCanvas, type CanvasBurstTrigger } from './combat/vfx/CombatParticleCanvas';
 import { SkillProjectionVfx } from './combat/vfx/SkillProjectionVfx';
 import { ItemDetailModal } from './ItemDetailModal';
-import { CreaturePixelSprite, ElementPixelIcon } from './pixel';
+import { ElementPixelIcon } from './pixel';
 
 interface Props {
   combat: CombatState;
@@ -271,31 +281,29 @@ export const CombatModal: React.FC<Props> = ({
       setPhase('preparation');
       setShakeTier(0);
 
-      const { timings, audioCues, vfxProfile } = beat;
+      const { audioCues, vfxProfile } = beat;
+      const timeline = computeEmitterTimeline(beat);
       const casterSide: CanvasBurstTrigger['side'] =
         beat.casterSide === 'companion' ? 'companion' : beat.casterSide === 'enemy' ? 'enemy' : 'player';
       const targetSide: CanvasBurstTrigger['side'] =
         beat.targetSide === 'companion' ? 'companion' : beat.targetSide === 'enemy' ? 'enemy' : 'player';
 
-      let elapsed = timings.preparation;
       schedulePhaseTimer(() => {
         setPhase('charge');
         playBeatAudio(audioCues.onCharge, beat);
         if (!vfxProfile.isSupport) {
           emitCanvasBurst(casterSide, 'charge', beat);
         }
-      }, elapsed);
+      }, timeline.chargeMarkerMs);
 
-      elapsed += timings.charge;
       schedulePhaseTimer(() => {
         setPhase('attack');
         playBeatAudio(audioCues.onAttack, beat);
         if (vfxProfile.isRanged && !vfxProfile.isSupport) {
           emitCanvasBurst(casterSide, 'trail', beat);
         }
-      }, elapsed);
+      }, timeline.projectileMarkerMs);
 
-      elapsed += timings.attack;
       schedulePhaseTimer(() => {
         setPhase('impact');
         playBeatAudio(audioCues.onImpact, beat);
@@ -307,21 +315,18 @@ export const CombatModal: React.FC<Props> = ({
           vfxProfile.isUltimate || vfxProfile.isCombo ? 'ultimate' : vfxProfile.isSupport ? 'support' : 'impact',
           beat
         );
-      }, elapsed);
+      }, timeline.impactMarkerMs);
 
-      elapsed += timings.impact;
       schedulePhaseTimer(() => {
         setPhase('reaction');
         setShakeTier(0);
         playBeatAudio(audioCues.onReaction, beat);
-      }, elapsed);
+      }, timeline.reactionMarkerMs);
 
-      elapsed += timings.reaction;
       schedulePhaseTimer(() => {
         setPhase('recovery');
-      }, elapsed);
+      }, timeline.recoveryMarkerMs);
 
-      elapsed += timings.recovery;
       schedulePhaseTimer(() => {
         const nextBeat = beatQueueRef.current.shift();
         if (nextBeat) {
@@ -332,7 +337,7 @@ export const CombatModal: React.FC<Props> = ({
           setPhase('idle');
           setShakeTier(0);
         }
-      }, elapsed);
+      }, timeline.totalMs);
     },
     [clearPhaseTimers, emitCanvasBurst, playBeatAudio, schedulePhaseTimer]
   );
@@ -474,6 +479,15 @@ export const CombatModal: React.FC<Props> = ({
     combat.result,
     player.stats.hp <= 0
   );
+  const playerClip = resolveActorClipForPhase(
+    'player',
+    'player',
+    activeBeat,
+    phase,
+    combat.finished,
+    combat.result,
+    player.stats.hp <= 0
+  );
   const enemyAnimPose = resolveActorPoseForPhase(
     'enemy',
     'enemy',
@@ -484,9 +498,21 @@ export const CombatModal: React.FC<Props> = ({
     combat.result,
     combat.enemyHp <= 0
   );
+  const enemyClip = resolveActorClipForPhase(
+    'enemy',
+    'enemy',
+    activeBeat,
+    phase,
+    combat.finished,
+    combat.result,
+    combat.enemyHp <= 0
+  );
 
   const showImpactPhase = Boolean(activeBeat && (phase === 'impact' || phase === 'reaction'));
   const beatElement: ElementType = activeBeat?.vfxProfile.element ?? tech.element;
+  const isEnemyBossOrTrib = Boolean(combat.isBossFight || combat.isTribulation);
+  const minimalMode = speedMode === 'minimal' || reducedMotion;
+  const camera = resolveCameraDirective(activeBeat, phase, speedMode === 'minimal', reducedMotion);
 
   const renderCalloutsForTarget = (targetId: string, compact = false, belowCard = false) => {
     if (!activeBeat || (phase !== 'impact' && phase !== 'reaction')) return null;
@@ -839,12 +865,13 @@ export const CombatModal: React.FC<Props> = ({
         )}
       </header>
 
-      {/* ==================== FULL-HEIGHT IMMERSIVE BATTLE STAGE ==================== */}
+      {/* ==================== FULL-HEIGHT 8-LAYER 2D SIDE-VIEW BATTLE STAGE ==================== */}
       <main
+        data-stage-view="side-view-2d"
         className={`relative z-10 flex min-h-0 flex-1 flex-col justify-end overflow-hidden ${
-          shakeTier >= 2 && speedMode !== 'minimal' && !reducedMotion
+          shakeTier >= 2 && !minimalMode
             ? 'animate-arena-shake-heavy'
-            : shakeTier === 1 && speedMode !== 'minimal' && !reducedMotion
+            : shakeTier === 1 && !minimalMode
               ? 'animate-arena-shake'
               : ''
         }`}
@@ -861,9 +888,9 @@ export const CombatModal: React.FC<Props> = ({
           if (drawer !== 'none') setDrawer('none');
         }}
       >
-        {/* Multi-Enemy Target Selector Floating Top-Right of Stage */}
+        {/* LAYER 8 (HUD overlay inside stage): Multi-Enemy Target Selector Floating Top-Right */}
         {enemyUnits.length > 1 && (
-          <div className="absolute right-2 top-2 z-20 flex max-w-[68%] flex-wrap justify-end gap-1.5 sm:right-6 sm:max-w-[60%]">
+          <div className="absolute right-2 top-2 z-30 flex max-w-[68%] flex-wrap justify-end gap-1.5 sm:right-6 sm:max-w-[60%]">
             {enemyUnits.map((u) => {
               const isSel = selectedTargetUid === u.uid && !u.defeated;
               const hpPct = Math.max(0, Math.min(100, (u.hp / Math.max(1, u.maxHp)) * 100));
@@ -901,249 +928,346 @@ export const CombatModal: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Ambient Floating Spirit-Qi Motes across Arena (paused once combat finishes or minimal/reduced-motion) */}
-        {!combat.finished && speedMode !== 'minimal' && !reducedMotion && (
-          <AmbientQiField
-            playerElement={tech.element}
-            enemyElement={combat.enemyElement}
-            intensity={combat.isTribulation ? 'tribulation' : combat.isBossFight ? 'boss' : 'normal'}
+        {/* PRESENTATION CAMERA CONTAINER (Layers 2..7: Ambient, Ground, Actors, Projectiles, Particles, Cinematic) */}
+        <div
+          data-camera-focus={camera.focusSide}
+          className="relative flex w-full flex-1 flex-col justify-end"
+          style={{
+            transform:
+              camera.scale !== 1 || camera.translateX !== 0 || camera.translateY !== 0
+                ? `translate3d(${camera.translateX}px, ${camera.translateY}px, 0) scale(${camera.scale})`
+                : undefined,
+            transition: minimalMode ? 'none' : 'transform 210ms cubic-bezier(0.16, 1, 0.3, 1)',
+            transformOrigin: 'center 68%',
+          }}
+        >
+          {/* LAYER 2 — Ambient Floating Spirit-Qi Motes across Arena */}
+          {!combat.finished && !minimalMode && (
+            <AmbientQiField
+              playerElement={tech.element}
+              enemyElement={combat.enemyElement}
+              intensity={combat.isTribulation ? 'tribulation' : combat.isBossFight ? 'boss' : 'normal'}
+            />
+          )}
+
+          {/* LAYER 3 — 2D Side-View Ground Horizon & Contact Plane */}
+          <div
+            data-stage-layer="ground-plane"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-[8] h-[22%] border-t border-[#d4a853]/18"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(16,20,26,0.16) 0%, rgba(10,12,16,0.52) 55%, rgba(6,8,11,0.78) 100%)',
+            }}
           />
-        )}
 
-        {/* Directional Weapon/Skill Projections, Spell Circles & Cinematic Overlay */}
-        <SkillProjectionVfx
-          beat={activeBeat}
-          phase={phase}
-          minimalMode={speedMode === 'minimal' || reducedMotion}
-        />
+          {/* LAYER 5 & 7 — Directional Pixel Projectiles, Elemental Formations & Cinematic Banner */}
+          <SkillProjectionVfx
+            beat={activeBeat}
+            phase={phase}
+            minimalMode={minimalMode}
+          />
 
-        {/* High-FPS Pooled HTML5 Canvas Particles & Shockwaves */}
-        <CombatParticleCanvas
-          burst={canvasBurst}
-          reducedMotion={reducedMotion}
-          speedMode={speedMode}
-        />
+          {/* LAYER 6 — High-FPS Pooled HTML5 Canvas Particles, Ground Debris & Shockwaves */}
+          <CombatParticleCanvas
+            burst={canvasBurst}
+            reducedMotion={reducedMotion}
+            speedMode={speedMode}
+          />
 
-        {/* Fighters Facing Each Other — FULL FIGURE DISPLAY */}
-        <div className="relative z-[15] flex w-full flex-1 items-end justify-between px-2 pb-4 sm:px-12 sm:pb-8 lg:px-24 lg:pb-12">
-          {/* Left Side: Player Cultivator + Deployed Companions */}
-          <div className={`relative flex items-end ${liveCompanions.length >= 2 ? 'gap-0.5 sm:gap-4' : 'gap-1 sm:gap-4'}`}>
-            <div className={`relative flex flex-col items-center ${getActorMotionClass(playerAnimPose, 'left')}`}>
-              {!combat.finished &&
-                (playerAnimPose === 'charge' ||
-                  playerAnimPose === 'cast' ||
-                  playerAnimPose === 'slash' ||
-                  playerAnimPose === 'dash' ||
-                  playerAnimPose === 'block' ||
-                  playerHasShield ||
-                  combat.playerDefending ||
-                  combat.playerCounterStance) && (
-                  <FighterQiAura
-                    element={activeBeat?.casterId === 'player' ? beatElement : tech.element}
-                    variant={
-                      playerAnimPose === 'charge' ||
-                      playerAnimPose === 'cast' ||
-                      playerAnimPose === 'slash' ||
-                      playerAnimPose === 'dash'
-                        ? 'charge'
-                        : playerHasShield
-                          ? 'shield'
-                          : combat.playerCounterStance
-                            ? 'counter'
-                            : 'defend'
-                    }
-                  />
-                )}
-              {showImpactPhase && activeBeat?.targetIds.includes('player') && !activeBeat.vfxProfile.isSupport && !activeBeat.isDodged && (
-                <ElementalImpactVfx
-                  fxKey={activeBeat.beatId}
-                  element={beatElement}
-                  isCrit={activeBeat.isCrit}
-                  relation={activeBeat.floatingCallouts.find((f) => f.targetId === 'player')?.relation}
-                />
-              )}
-              {showImpactPhase && activeBeat?.targetIds.includes('player') && activeBeat.vfxProfile.isSupport && (
-                <SupportQiAuraVfx
-                  fxKey={activeBeat.beatId}
-                  element={beatElement}
-                  label={activeBeat.actionName}
-                />
-              )}
-              {renderCalloutsForTarget('player')}
-              <CultivatorSprite
-                gender={player.gender}
-                element={tech.element}
-                hasShield={playerHasShield}
-                animPose={playerAnimPose}
-                pose={
-                  combat.finished && combat.result === 'lose'
-                    ? 'dead'
-                    : playerAnimPose === 'charge' ||
-                        playerAnimPose === 'attack' ||
+          {/* LAYER 7B — Controlled Camera Focus Vignette */}
+          {camera.vignetteOpacity > 0 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[19] transition-opacity duration-200"
+              style={{
+                opacity: camera.vignetteOpacity,
+                background: 'radial-gradient(ellipse at center, transparent 48%, rgba(4,5,9,0.78) 100%)',
+              }}
+            />
+          )}
+
+          {/* LAYER 4 — Side-View Actors (Cultivator Left, Companions Formation Slot, Monster/Boss Right) */}
+          <div
+            data-stage-layer="actors"
+            className="relative z-[15] flex w-full flex-1 items-end justify-between px-2 pb-4 sm:px-12 sm:pb-8 lg:px-24 lg:pb-12"
+          >
+            {/* Left Side: Player Cultivator + Deployed Companions */}
+            <div className={`relative flex items-end ${liveCompanions.length >= 2 ? 'gap-0.5 sm:gap-4' : 'gap-1 sm:gap-4'}`}>
+              <div className={`relative flex flex-col items-center ${getActorMotionClass(playerAnimPose, 'left')}`}>
+                {!combat.finished &&
+                  (playerAnimPose === 'charge' ||
+                    playerAnimPose === 'cast' ||
+                    playerAnimPose === 'slash' ||
+                    playerAnimPose === 'dash' ||
+                    playerAnimPose === 'block' ||
+                    playerHasShield ||
+                    combat.playerDefending ||
+                    combat.playerCounterStance) && (
+                    <FighterQiAura
+                      element={activeBeat?.casterId === 'player' ? beatElement : tech.element}
+                      variant={
+                        playerAnimPose === 'charge' ||
+                        playerAnimPose === 'cast' ||
                         playerAnimPose === 'slash' ||
-                        playerAnimPose === 'dash' ||
-                        playerAnimPose === 'cast'
-                      ? 'skill'
-                      : playerAnimPose === 'hit' || playerAnimPose === 'knockback'
-                        ? 'hit'
-                        : 'idle'
-                }
-                className={
-                  liveCompanions.length >= 2
-                    ? 'h-[34dvh] max-h-[340px] min-h-[130px] w-[24vw] max-w-[300px] min-w-[88px] sm:w-[30vw]'
-                    : 'h-[36dvh] max-h-[340px] min-h-[140px] w-[30vw] max-w-[300px] min-w-[110px]'
-                }
-              />
-            </div>
-
-            {/* Live Summoned Companion(s) */}
-            {liveCompanions.slice(0, 2).map((comp, cIdx) => {
-              const compIsActive = activeCompanion?.uid === comp.uid;
-              const compArch = resolveCreatureArchetypeId(comp.beastId, false);
-              const compIdlePose = getDefaultIdlePose(compArch);
-              const compAnimPose = resolveActorPoseForPhase(
-                comp.uid,
-                'companion',
-                compIsActive ? 'charge' : compIdlePose,
-                activeBeat,
-                phase,
-                combat.finished,
-                combat.result,
-                comp.defeated || comp.hp <= 0
-              );
-              const compIsHit = showImpactPhase && activeBeat?.targetIds.includes(comp.uid);
-              const compHpPct = Math.max(0, Math.min(100, Math.round((comp.hp / Math.max(1, comp.maxHp)) * 100)));
-              return (
-                <div
-                  key={comp.uid}
-                  className={`relative flex flex-col items-center ${getActorMotionClass(compAnimPose, 'left')} ${
-                    compIsActive ? 'scale-105' : ''
-                  }`}
-                  style={{ marginBottom: cIdx === 1 ? '10px' : '0px' }}
-                >
-                  {compIsHit && !activeBeat?.vfxProfile.isSupport && !activeBeat?.isDodged && (
-                    <ElementalImpactVfx
-                      fxKey={activeBeat!.beatId}
-                      element={beatElement}
-                      isCrit={activeBeat?.isCrit}
+                        playerAnimPose === 'dash'
+                          ? 'charge'
+                          : playerHasShield
+                            ? 'shield'
+                            : combat.playerCounterStance
+                              ? 'counter'
+                              : 'defend'
+                      }
                     />
                   )}
-                  {compIsHit && activeBeat?.vfxProfile.isSupport && (
-                    <SupportQiAuraVfx
-                      fxKey={activeBeat!.beatId}
-                      element={comp.element}
-                      label={activeBeat?.actionName}
-                    />
-                  )}
-                  {renderCalloutsForTarget(comp.uid, true)}
-                  <CreaturePixelSprite
-                    enemyId={comp.beastId}
-                    name={comp.name}
-                    element={comp.element}
-                    facing="right"
-                    animPose={compAnimPose}
-                    pose={
-                      compAnimPose === 'hit' || compAnimPose === 'knockback'
-                        ? 'hit'
-                        : compAnimPose === 'charge' ||
-                            compAnimPose === 'slash' ||
-                            compAnimPose === 'dash' ||
-                            compAnimPose === 'cast' ||
-                            compIsActive
-                          ? 'skill'
-                          : 'idle'
-                    }
-                    hasShield={comp.statuses.some((s) => s.id === 'shield')}
-                    className={
-                      liveCompanions.length >= 2
-                        ? 'h-[19dvh] max-h-[200px] min-h-[74px] w-[16vw] max-w-[190px] min-w-[58px] sm:h-[22dvh] sm:w-[20vw]'
-                        : 'h-[22dvh] max-h-[200px] min-h-[84px] w-[20vw] max-w-[190px] min-w-[74px]'
-                    }
-                  />
-                  <div className="mt-0.5 flex w-14 items-center gap-1 rounded bg-[#0c0b09]/80 px-1 py-0.5 text-[9px] font-tabular text-[#c8ba9f] sm:w-20">
-                    <div className="h-1 flex-1 overflow-hidden rounded bg-[#1f1914]">
-                      <div className="h-full bg-[#4fd1b0]" style={{ width: `${compHpPct}%` }} />
-                    </div>
-                    <span>{compHpPct}%</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Right Side: Enemy / Boss / Tribulation */}
-          <div className={`relative flex flex-col items-center ${getActorMotionClass(enemyAnimPose, 'right')}`}>
-            {!combat.finished &&
-              (enemyAnimPose === 'charge' ||
-                enemyAnimPose === 'cast' ||
-                enemyAnimPose === 'slash' ||
-                enemyAnimPose === 'dash' ||
-                enemyAnimPose === 'block' ||
-                enemyHasShield ||
-                combat.enemyCounterStance) && (
-                <FighterQiAura
-                  element={activeBeat?.casterSide === 'enemy' ? beatElement : combat.enemyElement}
-                  variant={
-                    enemyAnimPose === 'charge' ||
-                    enemyAnimPose === 'cast' ||
-                    enemyAnimPose === 'slash' ||
-                    enemyAnimPose === 'dash'
-                      ? 'charge'
-                      : enemyHasShield
-                        ? 'shield'
-                        : 'counter'
-                  }
-                />
-              )}
-            {showImpactPhase && activeBeat?.targetIds.includes('enemy') && (
-              <>
-                {!activeBeat.vfxProfile.isSupport && !activeBeat.isDodged ? (
+                {showImpactPhase && activeBeat?.targetIds.includes('player') && !activeBeat.vfxProfile.isSupport && !activeBeat.isDodged && (
                   <ElementalImpactVfx
                     fxKey={activeBeat.beatId}
                     element={beatElement}
+                    impactKind={activeBeat.vfxProfile.impactKind}
                     isCrit={activeBeat.isCrit}
-                    isCombo={activeBeat.vfxProfile.isCombo}
-                    relation={activeBeat.floatingCallouts.find((f) => f.targetId === 'enemy')?.relation}
+                    isBlocked={activeBeat.isBlocked}
+                    relation={activeBeat.floatingCallouts.find((f) => f.targetId === 'player')?.relation}
                   />
-                ) : activeBeat.vfxProfile.isSupport ? (
+                )}
+                {showImpactPhase && activeBeat?.targetIds.includes('player') && activeBeat.vfxProfile.isSupport && (
                   <SupportQiAuraVfx
                     fxKey={activeBeat.beatId}
                     element={beatElement}
                     label={activeBeat.actionName}
                   />
-                ) : null}
-              </>
-            )}
-            {renderCalloutsForTarget('enemy')}
-            <EnemySprite
-              enemyId={combat.enemyId || combat.npcId}
-              name={combat.enemyName}
-              element={combat.enemyElement}
-              isTribulation={combat.isTribulation}
-              isHuman={Boolean(combat.npcId || combat.isSpar)}
-              isBoss={Boolean(combat.isBossFight || combat.isTribulation)}
-              hasShield={enemyHasShield}
-              facing="left"
-              animPose={enemyAnimPose}
-              pose={
-                combat.enemyHp <= 0 || (combat.finished && combat.result === 'win')
-                  ? 'dead'
-                  : enemyAnimPose === 'charge' ||
-                      enemyAnimPose === 'attack' ||
+                )}
+                {renderCalloutsForTarget('player')}
+                <CultivatorRenderer
+                  gender={player.gender}
+                  element={tech.element}
+                  hasShield={playerHasShield}
+                  animPose={playerAnimPose}
+                  clip={playerClip}
+                  phase={phase}
+                  speedMode={speedMode}
+                  reducedMotion={reducedMotion}
+                  isUltimate={Boolean(activeBeat?.casterId === 'player' && activeBeat.vfxProfile.isUltimate)}
+                  pose={
+                    combat.finished && combat.result === 'lose'
+                      ? 'dead'
+                      : playerAnimPose === 'charge' ||
+                          playerAnimPose === 'attack' ||
+                          playerAnimPose === 'slash' ||
+                          playerAnimPose === 'dash' ||
+                          playerAnimPose === 'cast'
+                        ? 'skill'
+                        : playerAnimPose === 'hit' || playerAnimPose === 'knockback'
+                          ? 'hit'
+                          : 'idle'
+                  }
+                  className={
+                    liveCompanions.length >= 2
+                      ? 'h-[34dvh] max-h-[340px] min-h-[130px] w-[24vw] max-w-[300px] min-w-[88px] sm:w-[30vw]'
+                      : 'h-[36dvh] max-h-[340px] min-h-[140px] w-[30vw] max-w-[300px] min-w-[110px]'
+                  }
+                />
+              </div>
+
+              {/* Live Summoned Companion(s) in Dedicated Side-View Formation Slot */}
+              {liveCompanions.slice(0, 2).map((comp, cIdx) => {
+                const compIsActive = activeCompanion?.uid === comp.uid;
+                const compArch = resolveCreatureArchetypeId(comp.beastId, false);
+                const compIdlePose = getDefaultIdlePose(compArch);
+                const compIsDefeated = comp.defeated || comp.hp <= 0;
+                const compAnimPose = resolveActorPoseForPhase(
+                  comp.uid,
+                  'companion',
+                  compIsActive ? 'charge' : compIdlePose,
+                  activeBeat,
+                  phase,
+                  combat.finished,
+                  combat.result,
+                  compIsDefeated
+                );
+                const compClip = resolveActorClipForPhase(
+                  comp.uid,
+                  'companion',
+                  activeBeat,
+                  phase,
+                  combat.finished,
+                  combat.result,
+                  compIsDefeated
+                );
+                const compIsHit = showImpactPhase && activeBeat?.targetIds.includes(comp.uid);
+                const compHpPct = Math.max(0, Math.min(100, Math.round((comp.hp / Math.max(1, comp.maxHp)) * 100)));
+                return (
+                  <div
+                    key={comp.uid}
+                    className={`relative flex flex-col items-center ${getActorMotionClass(compAnimPose, 'left')} ${
+                      compIsActive ? 'scale-105' : ''
+                    }`}
+                    style={{ marginBottom: cIdx === 1 ? '10px' : '0px' }}
+                  >
+                    {compIsHit && !activeBeat?.vfxProfile.isSupport && !activeBeat?.isDodged && (
+                      <ElementalImpactVfx
+                        fxKey={activeBeat!.beatId}
+                        element={beatElement}
+                        impactKind={activeBeat!.vfxProfile.impactKind}
+                        isCrit={activeBeat?.isCrit}
+                        isBlocked={activeBeat?.isBlocked}
+                      />
+                    )}
+                    {compIsHit && activeBeat?.vfxProfile.isSupport && (
+                      <SupportQiAuraVfx
+                        fxKey={activeBeat!.beatId}
+                        element={comp.element}
+                        label={activeBeat?.actionName}
+                      />
+                    )}
+                    {renderCalloutsForTarget(comp.uid, true)}
+                    <CompanionRenderer
+                      enemyId={comp.beastId}
+                      name={comp.name}
+                      element={comp.element}
+                      facing="right"
+                      animPose={compAnimPose}
+                      clip={compClip}
+                      phase={phase}
+                      speedMode={speedMode}
+                      reducedMotion={reducedMotion}
+                      isUltimate={Boolean(activeBeat?.casterId === comp.uid && activeBeat.vfxProfile.isUltimate)}
+                      pose={
+                        compAnimPose === 'hit' || compAnimPose === 'knockback'
+                          ? 'hit'
+                          : compAnimPose === 'charge' ||
+                              compAnimPose === 'slash' ||
+                              compAnimPose === 'dash' ||
+                              compAnimPose === 'cast' ||
+                              compIsActive
+                            ? 'skill'
+                            : 'idle'
+                      }
+                      hasShield={comp.statuses.some((s) => s.id === 'shield')}
+                      className={
+                        liveCompanions.length >= 2
+                          ? 'h-[19dvh] max-h-[200px] min-h-[74px] w-[16vw] max-w-[190px] min-w-[58px] sm:h-[22dvh] sm:w-[20vw]'
+                          : 'h-[22dvh] max-h-[200px] min-h-[84px] w-[20vw] max-w-[190px] min-w-[74px]'
+                      }
+                    />
+                    <div className="mt-0.5 flex w-14 items-center gap-1 rounded bg-[#0c0b09]/80 px-1 py-0.5 text-[9px] font-tabular text-[#c8ba9f] sm:w-20">
+                      <div className="h-1 flex-1 overflow-hidden rounded bg-[#1f1914]">
+                        <div className="h-full bg-[#4fd1b0]" style={{ width: `${compHpPct}%` }} />
+                      </div>
+                      <span>{compHpPct}%</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Right Side: Enemy / Boss / Tribulation */}
+            <div className={`relative flex flex-col items-center ${getActorMotionClass(enemyAnimPose, 'right')}`}>
+              {!combat.finished &&
+                (enemyAnimPose === 'charge' ||
+                  enemyAnimPose === 'cast' ||
+                  enemyAnimPose === 'slash' ||
+                  enemyAnimPose === 'dash' ||
+                  enemyAnimPose === 'block' ||
+                  enemyHasShield ||
+                  combat.enemyCounterStance) && (
+                  <FighterQiAura
+                    element={activeBeat?.casterSide === 'enemy' ? beatElement : combat.enemyElement}
+                    variant={
+                      enemyAnimPose === 'charge' ||
+                      enemyAnimPose === 'cast' ||
                       enemyAnimPose === 'slash' ||
-                      enemyAnimPose === 'dash' ||
-                      enemyAnimPose === 'cast'
-                    ? 'skill'
-                    : enemyAnimPose === 'hit' || enemyAnimPose === 'knockback'
-                      ? 'hit'
-                      : 'idle'
-              }
-              className={
-                combat.isBossFight || combat.isTribulation
-                  ? 'h-[40dvh] max-h-[385px] min-h-[156px] w-[38vw] max-w-[360px] min-w-[136px]'
-                  : 'h-[38dvh] max-h-[360px] min-h-[148px] w-[36vw] max-w-[340px] min-w-[128px]'
-              }
-            />
+                      enemyAnimPose === 'dash'
+                        ? 'charge'
+                        : enemyHasShield
+                          ? 'shield'
+                          : 'counter'
+                    }
+                  />
+                )}
+              {showImpactPhase && activeBeat?.targetIds.includes('enemy') && (
+                <>
+                  {!activeBeat.vfxProfile.isSupport && !activeBeat.isDodged ? (
+                    <ElementalImpactVfx
+                      fxKey={activeBeat.beatId}
+                      element={beatElement}
+                      impactKind={activeBeat.vfxProfile.impactKind}
+                      isCrit={activeBeat.isCrit}
+                      isCombo={activeBeat.vfxProfile.isCombo}
+                      isBlocked={activeBeat.isBlocked}
+                      relation={activeBeat.floatingCallouts.find((f) => f.targetId === 'enemy')?.relation}
+                    />
+                  ) : activeBeat.vfxProfile.isSupport ? (
+                    <SupportQiAuraVfx
+                      fxKey={activeBeat.beatId}
+                      element={beatElement}
+                      label={activeBeat.actionName}
+                    />
+                  ) : null}
+                </>
+              )}
+              {renderCalloutsForTarget('enemy')}
+              {isEnemyBossOrTrib ? (
+                <BossRenderer
+                  enemyId={combat.enemyId || combat.npcId}
+                  name={combat.enemyName}
+                  element={combat.enemyElement}
+                  isTribulation={combat.isTribulation}
+                  isHuman={Boolean(combat.npcId || combat.isSpar)}
+                  hasShield={enemyHasShield}
+                  facing="left"
+                  animPose={enemyAnimPose}
+                  clip={enemyClip}
+                  phase={phase}
+                  speedMode={speedMode}
+                  reducedMotion={reducedMotion}
+                  isUltimate={Boolean(activeBeat?.casterSide === 'enemy' && activeBeat.vfxProfile.isUltimate)}
+                  pose={
+                    combat.enemyHp <= 0 || (combat.finished && combat.result === 'win')
+                      ? 'dead'
+                      : enemyAnimPose === 'charge' ||
+                          enemyAnimPose === 'attack' ||
+                          enemyAnimPose === 'slash' ||
+                          enemyAnimPose === 'dash' ||
+                          enemyAnimPose === 'cast'
+                        ? 'skill'
+                        : enemyAnimPose === 'hit' || enemyAnimPose === 'knockback'
+                          ? 'hit'
+                          : 'idle'
+                  }
+                  className="h-[40dvh] max-h-[385px] min-h-[156px] w-[38vw] max-w-[360px] min-w-[136px]"
+                />
+              ) : (
+                <MonsterRenderer
+                  enemyId={combat.enemyId || combat.npcId}
+                  name={combat.enemyName}
+                  element={combat.enemyElement}
+                  isHuman={Boolean(combat.npcId || combat.isSpar)}
+                  hasShield={enemyHasShield}
+                  facing="left"
+                  animPose={enemyAnimPose}
+                  clip={enemyClip}
+                  phase={phase}
+                  speedMode={speedMode}
+                  reducedMotion={reducedMotion}
+                  isUltimate={Boolean(activeBeat?.casterSide === 'enemy' && activeBeat.vfxProfile.isUltimate)}
+                  pose={
+                    combat.enemyHp <= 0 || (combat.finished && combat.result === 'win')
+                      ? 'dead'
+                      : enemyAnimPose === 'charge' ||
+                          enemyAnimPose === 'attack' ||
+                          enemyAnimPose === 'slash' ||
+                          enemyAnimPose === 'dash' ||
+                          enemyAnimPose === 'cast'
+                        ? 'skill'
+                        : enemyAnimPose === 'hit' || enemyAnimPose === 'knockback'
+                          ? 'hit'
+                          : 'idle'
+                  }
+                  className="h-[38dvh] max-h-[360px] min-h-[148px] w-[36vw] max-w-[340px] min-w-[128px]"
+                />
+              )}
+            </div>
           </div>
         </div>
 

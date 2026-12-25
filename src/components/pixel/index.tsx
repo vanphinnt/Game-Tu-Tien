@@ -1,9 +1,15 @@
 import React, { useMemo } from 'react';
 import type { ElementType, Gender } from '../../types/game';
+import type { AnimationSpeedMode, ChoreographyPhase } from '../../engine/combatAnimationDirector';
+import {
+  type CharacterEntityClass,
+  type SpriteClipName,
+  mapActorPoseToClip,
+  resolveCharacterVisualManifest,
+} from '../../data/spriteManifests';
 import {
   type CreatureArchetypeId,
   type ElementPalette,
-  SHEET_SPRITE_REGISTRY,
   getElementPalette,
   resolveCreatureArchetypeId,
   resolveEquipIconId,
@@ -15,9 +21,11 @@ import {
   HD_EQUIP_ICON_MATRICES,
   HD_EQUIP_ICON_SIZE,
 } from './hdIconsData';
+import { HybridPixelRigLayer } from './HybridPixelRig';
 import { PixelLayer } from './pixelEngine';
+import { SpriteSheetPlayer } from './SpriteSheetPlayer';
 
-export { getElementPalette, type ElementPalette, type CreatureArchetypeId };
+export { getElementPalette, type ElementPalette, type CreatureArchetypeId, type SpriteClipName };
 
 export type SpritePose = 'idle' | 'skill' | 'hit' | 'dead';
 
@@ -87,6 +95,11 @@ export const CultivatorPixelSprite: React.FC<{
   hasShield?: boolean;
   pose?: SpritePose;
   animPose?: SpriteAnimPose;
+  clip?: SpriteClipName;
+  phase?: ChoreographyPhase;
+  speedMode?: AnimationSpeedMode;
+  reducedMotion?: boolean;
+  isUltimate?: boolean;
   className?: string;
 }> = ({
   gender,
@@ -94,30 +107,50 @@ export const CultivatorPixelSprite: React.FC<{
   hasShield = false,
   pose = 'idle',
   animPose = 'idle_breath',
+  clip,
+  phase = 'idle',
+  speedMode = 'normal',
+  reducedMotion = false,
+  isUltimate = false,
   className = 'h-32 w-28 sm:h-44 sm:w-40',
 }) => {
   const el = getElementPalette(element);
-  const isFemale = gender === 'Nữ';
-  const meta = SHEET_SPRITE_REGISTRY[isFemale ? 'cultivator_female' : 'cultivator_male'];
-  const src =
-    (pose === 'skill' && meta.skill) ||
-    (pose === 'hit' && meta.hit) ||
-    (pose === 'dead' && meta.dead) ||
-    meta.idle;
+  const spriteId = gender === 'Nữ' ? 'cultivator_female' : 'cultivator_male';
+  const manifest = useMemo(
+    () => resolveCharacterVisualManifest(spriteId, 'cultivator'),
+    [spriteId]
+  );
 
-  const showAfterimage = animPose === 'dash' || animPose === 'slash' || animPose === 'dodge';
+  const activeClip: SpriteClipName = clip ?? (
+    pose === 'dead'
+      ? 'death'
+      : pose === 'hit'
+        ? 'hit'
+        : pose === 'skill' && animPose === 'idle_breath'
+          ? 'attack'
+          : mapActorPoseToClip(animPose, phase, { isUltimate })
+  );
+
+  const showAfterimage =
+    !reducedMotion &&
+    speedMode !== 'minimal' &&
+    (animPose === 'dash' || animPose === 'slash' || animPose === 'dodge');
 
   return (
-    <div className={`relative inline-flex items-end justify-center ${className}`}>
-      {/* Ground contact shadow */}
+    <div
+      className={`relative inline-flex items-end justify-center ${className}`}
+      data-entity-class={manifest.entityClass}
+      data-sprite-clip={activeClip}
+    >
+      {/* Ground contact shadow anchored directly beneath feet */}
       <div
-        className="pointer-events-none absolute bottom-0.5 left-1/2 h-3.5 w-3/4 -translate-x-1/2 rounded-full bg-black/65 blur-[2px]"
+        className="pointer-events-none absolute bottom-0 left-1/2 h-3.5 w-3/4 -translate-x-1/2 rounded-full bg-black/70 blur-[2px]"
         aria-hidden="true"
       />
       {/* Elemental atmospheric Qi aura */}
       <div
         className={`pointer-events-none absolute inset-x-0 bottom-2 top-2 rounded-full blur-xl transition-opacity duration-200 ${
-          animPose === 'charge' || animPose === 'cast' ? 'opacity-85 scale-110' : 'opacity-55'
+          animPose === 'charge' || animPose === 'cast' || isUltimate ? 'opacity-85 scale-110' : 'opacity-55'
         }`}
         style={{
           background: `radial-gradient(circle at 50% 56%, ${el.glow} 0%, transparent 72%)`,
@@ -126,6 +159,7 @@ export const CultivatorPixelSprite: React.FC<{
       />
       {/* Subtle floating spirit Qi motes */}
       {pose === 'idle' &&
+        !reducedMotion &&
         CULTIVATOR_QI_MOTES.map((m, idx) => (
           <span
             key={idx}
@@ -142,30 +176,55 @@ export const CultivatorPixelSprite: React.FC<{
             aria-hidden="true"
           />
         ))}
+      {/* Behind-body Hybrid Pixel Rig layers (cloak back, hair crest) */}
+      <HybridPixelRigLayer
+        manifest={manifest}
+        zSlot="behind"
+        clip={activeClip}
+        phase={phase}
+        element={element}
+        shouldFlip={false}
+        reducedMotion={reducedMotion}
+      />
       {/* Motion Afterimage Ghost during dash/slash/dodge */}
       {showAfterimage && (
         <img
-          src={meta.idle}
+          src={manifest.fallbackAsset.idle}
           alt=""
           aria-hidden="true"
           draggable={false}
-          className="animate-afterimage-left pointer-events-none absolute inset-0 z-[5] h-full w-full select-none object-contain object-bottom opacity-40 blur-[1px]"
+          className="pixel-art animate-afterimage-left pointer-events-none absolute inset-0 z-[5] h-full w-full select-none object-contain object-bottom opacity-40 blur-[1px]"
           style={{
             filter: `drop-shadow(0 0 10px ${el.primary}) saturate(1.4)`,
           }}
         />
       )}
-      <img
-        src={src}
-        alt={`Tu sĩ ${gender} hệ ${element}`}
-        draggable={false}
-        className={`relative z-10 h-full w-full select-none object-contain object-bottom drop-shadow-[0_4px_10px_rgba(0,0,0,0.6)] transition-transform duration-150 ${
-          pose === 'skill' || animPose === 'cast'
-            ? 'scale-110'
-            : pose === 'dead' || animPose === 'defeat'
-              ? 'opacity-65 grayscale-[40%]'
-              : ''
-        }`}
+      <div className="relative z-10 h-full w-full">
+        <SpriteSheetPlayer
+          manifest={manifest}
+          clip={activeClip}
+          alt={`Tu sĩ ${gender} hệ ${element}`}
+          shouldFlip={false}
+          speedMode={speedMode}
+          reducedMotion={reducedMotion}
+          imgClassName={`drop-shadow-[0_4px_10px_rgba(0,0,0,0.6)] transition-transform duration-150 ${
+            pose === 'skill' || animPose === 'cast'
+              ? 'scale-105'
+              : pose === 'dead' || animPose === 'defeat'
+                ? 'opacity-65 grayscale-[40%]'
+                : ''
+          }`}
+        />
+      </div>
+      {/* Front-body Hybrid Pixel Rig layers (floating spirit sword, flowing ribbon) */}
+      <HybridPixelRigLayer
+        manifest={manifest}
+        zSlot="front"
+        clip={activeClip}
+        phase={phase}
+        element={element}
+        shouldFlip={false}
+        reducedMotion={reducedMotion}
       />
       {(hasShield || animPose === 'block') && (
         <div
@@ -185,6 +244,7 @@ export const CreaturePixelSprite: React.FC<{
   enemyId?: string;
   name: string;
   element: ElementType;
+  entityClass?: CharacterEntityClass;
   isTribulation?: boolean;
   isHuman?: boolean;
   isBoss?: boolean;
@@ -193,12 +253,18 @@ export const CreaturePixelSprite: React.FC<{
   facing?: 'left' | 'right';
   pose?: SpritePose;
   animPose?: SpriteAnimPose;
+  clip?: SpriteClipName;
+  phase?: ChoreographyPhase;
+  speedMode?: AnimationSpeedMode;
+  reducedMotion?: boolean;
+  isUltimate?: boolean;
   showShadow?: boolean;
   className?: string;
 }> = ({
   enemyId = '',
   name,
   element,
+  entityClass,
   isTribulation = false,
   isHuman = false,
   isBoss = false,
@@ -207,6 +273,11 @@ export const CreaturePixelSprite: React.FC<{
   facing,
   pose = 'idle',
   animPose = 'idle_breath',
+  clip,
+  phase = 'idle',
+  speedMode = 'normal',
+  reducedMotion = false,
+  isUltimate = false,
   showShadow = true,
   className = 'h-28 w-28 sm:h-40 sm:w-40',
 }) => {
@@ -214,27 +285,42 @@ export const CreaturePixelSprite: React.FC<{
     () => resolveSheetSpriteId(`${enemyId} ${name}`, isTribulation, isHuman),
     [enemyId, name, isTribulation, isHuman]
   );
-  const meta = SHEET_SPRITE_REGISTRY[sheetId];
+  const resolvedClass: CharacterEntityClass =
+    entityClass ?? (isBoss || isTribulation ? 'boss' : 'monster');
+  const manifest = useMemo(
+    () => resolveCharacterVisualManifest(sheetId, resolvedClass),
+    [sheetId, resolvedClass]
+  );
   const el = getElementPalette(element);
-  const src =
-    (pose === 'skill' && meta.skill) ||
-    (pose === 'hit' && meta.hit) ||
-    (pose === 'dead' && meta.dead) ||
-    meta.idle;
+  const activeClip: SpriteClipName = clip ?? (
+    pose === 'dead'
+      ? 'death'
+      : pose === 'hit'
+        ? 'hit'
+        : pose === 'skill' && animPose === 'idle_breath'
+          ? 'attack'
+          : mapActorPoseToClip(animPose, phase, { isUltimate })
+  );
 
   // Automatically orient sprite toward opponent if `facing` is provided; otherwise honor `flipX`.
-  const shouldFlip = facing ? meta.faces !== facing : flipX;
-  const showAfterimage = animPose === 'dash' || animPose === 'slash' || animPose === 'dodge';
-  // Trail opposite to lunge/dodge motion direction
+  const shouldFlip = facing ? manifest.facingDirection !== facing : flipX;
+  const showAfterimage =
+    !reducedMotion &&
+    speedMode !== 'minimal' &&
+    (animPose === 'dash' || animPose === 'slash' || animPose === 'dodge');
   const trailClass = facing === 'left'
     ? (animPose === 'dodge' ? 'animate-afterimage-left' : 'animate-afterimage-right')
     : (animPose === 'dodge' ? 'animate-afterimage-right' : 'animate-afterimage-left');
 
   return (
-    <div className={`relative inline-flex items-end justify-center ${className}`}>
+    <div
+      className={`relative inline-flex items-end justify-center ${className}`}
+      data-entity-class={manifest.entityClass}
+      data-sprite-clip={activeClip}
+    >
       {showShadow && !isTribulation && (
         <div
-          className={`pointer-events-none absolute bottom-0.5 left-1/2 -translate-x-1/2 rounded-full bg-black/65 blur-[2px] ${
+          className={`pointer-events-none absolute bottom-0 left-1/2 -translate-x-1/2 rounded-full bg-black/70 blur-[2px] ${
             isBoss ? 'h-4 w-5/6' : 'h-3.5 w-3/4'
           }`}
           aria-hidden="true"
@@ -242,36 +328,57 @@ export const CreaturePixelSprite: React.FC<{
       )}
       <div
         className={`pointer-events-none absolute inset-0 rounded-full blur-xl transition-opacity duration-200 ${
-          isBoss || animPose === 'charge' || animPose === 'cast' ? 'opacity-80 scale-110' : 'opacity-55'
+          isBoss || animPose === 'charge' || animPose === 'cast' || isUltimate ? 'opacity-80 scale-110' : 'opacity-55'
         }`}
         style={{ background: `radial-gradient(circle, ${el.glow} 0%, transparent 72%)` }}
         aria-hidden="true"
       />
+      <HybridPixelRigLayer
+        manifest={manifest}
+        zSlot="behind"
+        clip={activeClip}
+        phase={phase}
+        element={element}
+        shouldFlip={shouldFlip}
+        reducedMotion={reducedMotion}
+      />
       {showAfterimage && (
         <div className={`${trailClass} pointer-events-none absolute inset-0 z-[5]`} aria-hidden="true">
           <img
-            src={meta.idle}
+            src={manifest.fallbackAsset.idle}
             alt=""
             draggable={false}
-            className={`h-full w-full select-none object-contain object-bottom opacity-35 blur-[1px] ${
+            className={`pixel-art h-full w-full select-none object-contain object-bottom opacity-35 blur-[1px] ${
               shouldFlip ? '-scale-x-100' : ''
             }`}
           />
         </div>
       )}
-      <img
-        src={src}
-        alt={name}
-        draggable={false}
-        className={`relative z-10 h-full w-full select-none object-contain object-bottom drop-shadow-[0_4px_12px_rgba(0,0,0,0.65)] transition-transform duration-150 ${
-          shouldFlip ? '-scale-x-100' : ''
-        } ${
-          pose === 'skill' || animPose === 'cast'
-            ? 'brightness-110'
-            : pose === 'dead' || animPose === 'defeat'
-              ? 'opacity-60 grayscale-[45%]'
-              : ''
-        }`}
+      <div className="relative z-10 h-full w-full">
+        <SpriteSheetPlayer
+          manifest={manifest}
+          clip={activeClip}
+          alt={name}
+          shouldFlip={shouldFlip}
+          speedMode={speedMode}
+          reducedMotion={reducedMotion}
+          imgClassName={`drop-shadow-[0_4px_12px_rgba(0,0,0,0.65)] transition-transform duration-150 ${
+            pose === 'skill' || animPose === 'cast'
+              ? 'brightness-110'
+              : pose === 'dead' || animPose === 'defeat'
+                ? 'opacity-60 grayscale-[45%]'
+                : ''
+          }`}
+        />
+      </div>
+      <HybridPixelRigLayer
+        manifest={manifest}
+        zSlot="front"
+        clip={activeClip}
+        phase={phase}
+        element={element}
+        shouldFlip={shouldFlip}
+        reducedMotion={reducedMotion}
       />
       {(hasShield || animPose === 'block') && (
         <div

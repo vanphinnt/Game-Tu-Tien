@@ -879,3 +879,252 @@ export function resolveActorPoseForPhase(
 
   return idlePose;
 }
+
+// ============================================================================
+// COMBAT VISUAL OVERHAUL v2.0 — ANIMATION COMPOSER EXTENSIONS
+// 5-Tier Hierarchy, Camera Director, Emitter Markers & 12-Clip Clip Resolver
+// ============================================================================
+
+export type CinematicHierarchyTier =
+  | 'basic'
+  | 'normal_skill'
+  | 'high_skill'
+  | 'ultimate'
+  | 'boss_tribulation';
+
+export function resolveCinematicHierarchyTier(beat: ChoreographyBeat): CinematicHierarchyTier {
+  if (beat.cinematic?.mode === 'boss_phase' || beat.cinematic?.mode === 'tribulation' || (beat.isBossAction && (beat.vfxProfile.isUltimate || beat.vfxProfile.shakeLevel >= 2))) {
+    return 'boss_tribulation';
+  }
+  if (beat.vfxProfile.isUltimate || beat.vfxProfile.isCombo) {
+    return 'ultimate';
+  }
+  if (beat.isCrit || beat.vfxProfile.tier === 'heavy_physical' || beat.vfxProfile.isAoe || beat.vfxProfile.shakeLevel >= 2) {
+    return 'high_skill';
+  }
+  if (beat.vfxProfile.tier === 'basic' && !beat.vfxProfile.isRanged) {
+    return 'basic';
+  }
+  return 'normal_skill';
+}
+
+export interface CameraDirective {
+  scale: number;
+  translateX: number;
+  translateY: number;
+  focusSide: 'center' | 'player' | 'enemy' | 'companion';
+  vignetteOpacity: number;
+  shakeTier: 0 | 1 | 2 | 3;
+}
+
+/**
+ * Presentation-only stage camera motion:
+ * - Bounded zoom (1.0 .. 1.06) and bounded pan (-12px .. +12px)
+ * - Strictly suppressed in `minimalMode` or `reducedMotion`
+ * - Never mutates logical entity positions or combat state
+ */
+export function resolveCameraDirective(
+  beat: ChoreographyBeat | null,
+  phase: ChoreographyPhase,
+  minimalMode: boolean,
+  reducedMotion: boolean
+): CameraDirective {
+  if (!beat || phase === 'idle' || phase === 'recovery' || minimalMode || reducedMotion) {
+    return {
+      scale: 1,
+      translateX: 0,
+      translateY: 0,
+      focusSide: 'center',
+      vignetteOpacity: 0,
+      shakeTier: 0,
+    };
+  }
+
+  const tier = resolveCinematicHierarchyTier(beat);
+  const casterPanDir = beat.casterSide === 'enemy' ? -1 : 1;
+  const targetPanDir = beat.targetSide === 'enemy' ? -1 : 1;
+
+  if (phase === 'preparation' || phase === 'charge') {
+    if (tier === 'ultimate' || tier === 'boss_tribulation') {
+      return {
+        scale: 1.045,
+        translateX: casterPanDir * 10,
+        translateY: 2,
+        focusSide: beat.casterSide,
+        vignetteOpacity: 0.48,
+        shakeTier: 0,
+      };
+    }
+    if (tier === 'high_skill') {
+      return {
+        scale: 1.022,
+        translateX: casterPanDir * 5,
+        translateY: 0,
+        focusSide: beat.casterSide,
+        vignetteOpacity: 0.18,
+        shakeTier: 0,
+      };
+    }
+    return {
+      scale: 1,
+      translateX: 0,
+      translateY: 0,
+      focusSide: 'center',
+      vignetteOpacity: 0,
+      shakeTier: 0,
+    };
+  }
+
+  if (phase === 'attack') {
+    const scale =
+      tier === 'boss_tribulation' ? 1.055 :
+      tier === 'ultimate' ? 1.045 :
+      tier === 'high_skill' ? 1.025 :
+      1.008;
+    return {
+      scale,
+      translateX: targetPanDir * (tier === 'basic' ? 2 : 8),
+      translateY: 0,
+      focusSide: beat.targetSide,
+      vignetteOpacity: tier === 'ultimate' || tier === 'boss_tribulation' ? 0.4 : 0.1,
+      shakeTier: 0,
+    };
+  }
+
+  if (phase === 'impact') {
+    const shakeTier: 0 | 1 | 2 | 3 =
+      beat.vfxProfile.isSupport || beat.isDodged
+        ? 0
+        : tier === 'boss_tribulation' || tier === 'ultimate'
+          ? 3
+          : beat.isCrit || beat.vfxProfile.shakeLevel >= 2
+            ? 2
+            : 1;
+    const scale =
+      tier === 'boss_tribulation' ? 1.06 :
+      tier === 'ultimate' ? 1.05 :
+      tier === 'high_skill' ? 1.03 :
+      1.012;
+    return {
+      scale,
+      translateX: targetPanDir * (tier === 'basic' ? 3 : 10),
+      translateY: shakeTier >= 2 ? -2 : 0,
+      focusSide: beat.targetSide,
+      vignetteOpacity: tier === 'boss_tribulation' || tier === 'ultimate' ? 0.46 : 0.14,
+      shakeTier,
+    };
+  }
+
+  // reaction phase settles smoothly
+  return {
+    scale: tier === 'ultimate' || tier === 'boss_tribulation' ? 1.02 : 1.0,
+    translateX: targetPanDir * 3,
+    translateY: 0,
+    focusSide: beat.targetSide,
+    vignetteOpacity: tier === 'ultimate' || tier === 'boss_tribulation' ? 0.2 : 0,
+    shakeTier: 0,
+  };
+}
+
+export interface EmitterTimeline {
+  chargeMarkerMs: number;
+  projectileMarkerMs: number;
+  impactMarkerMs: number;
+  reactionMarkerMs: number;
+  recoveryMarkerMs: number;
+  totalMs: number;
+}
+
+/**
+ * Deterministic marker timestamps for VFX emitters & sound cues synced to PhaseTimingProfile.
+ */
+export function computeEmitterTimeline(beat: ChoreographyBeat): EmitterTimeline {
+  const t = beat.timings;
+  const chargeMarkerMs = t.preparation;
+  const projectileMarkerMs = t.preparation + t.charge;
+  const impactMarkerMs = projectileMarkerMs + t.attack;
+  const reactionMarkerMs = impactMarkerMs + t.impact;
+  const recoveryMarkerMs = reactionMarkerMs + t.reaction;
+  return {
+    chargeMarkerMs,
+    projectileMarkerMs,
+    impactMarkerMs,
+    reactionMarkerMs,
+    recoveryMarkerMs,
+    totalMs: t.total,
+  };
+}
+
+export type ComposerSpriteClip =
+  | 'idle'
+  | 'move'
+  | 'attack'
+  | 'cast'
+  | 'charge'
+  | 'hit'
+  | 'block'
+  | 'dodge'
+  | 'stagger'
+  | 'death'
+  | 'victory'
+  | 'ultimate';
+
+/**
+ * Maps beat + phase + actor role cleanly to one of the 12 standard sprite clips.
+ */
+export function resolveActorClipForPhase(
+  actorId: string,
+  actorSide: 'player' | 'companion' | 'enemy',
+  beat: ChoreographyBeat | null,
+  phase: ChoreographyPhase,
+  combatFinished: boolean,
+  combatResult?: CombatState['result'],
+  isUnitDefeated?: boolean
+): ComposerSpriteClip {
+  if (isUnitDefeated) return 'death';
+  if (combatFinished) {
+    if (combatResult === 'win') return actorSide === 'enemy' ? 'death' : 'victory';
+    if (combatResult === 'lose' || combatResult === 'surrender') {
+      return actorSide === 'player' ? 'death' : 'victory';
+    }
+    return 'idle';
+  }
+  if (!beat || phase === 'idle' || phase === 'recovery') {
+    return 'idle';
+  }
+
+  const isCaster =
+    beat.casterId === actorId ||
+    (beat.vfxProfile.isCombo && actorSide === 'companion' && beat.casterSide === 'player');
+  const isTarget = beat.targetIds.includes(actorId);
+
+  if (isCaster) {
+    if (phase === 'preparation') {
+      return beat.vfxProfile.isPhysical && !beat.vfxProfile.isRanged ? 'move' : 'charge';
+    }
+    if (phase === 'charge') {
+      return beat.vfxProfile.isSupport ? 'cast' : 'charge';
+    }
+    if (phase === 'attack' || phase === 'impact') {
+      if (beat.vfxProfile.isUltimate || beat.vfxProfile.isCombo) return 'ultimate';
+      if (beat.vfxProfile.isSupport) {
+        return beat.vfxProfile.family === 'support_buff_def' || beat.vfxProfile.family === 'support_shield'
+          ? 'block'
+          : 'cast';
+      }
+      return beat.vfxProfile.isPhysical ? 'attack' : 'cast';
+    }
+  }
+
+  if (isTarget && !beat.vfxProfile.isSupport && (phase === 'impact' || phase === 'reaction')) {
+    if (beat.defeatedIds.includes(actorId)) return 'death';
+    if (beat.isDodged) return 'dodge';
+    if (beat.isBlocked) return 'block';
+    if (beat.isCrit || beat.vfxProfile.shakeLevel >= 2 || beat.vfxProfile.isUltimate) {
+      return 'stagger';
+    }
+    return 'hit';
+  }
+
+  return 'idle';
+}

@@ -245,7 +245,8 @@ export const CombatParticleCanvas: React.FC<{
         }
         wavesRef.current = nextWaves;
 
-        // Update & draw particles
+        // Update & draw particles (with side-view ground plane bounce for heavy debris)
+        const groundY = ch * 0.88;
         const nextParts: Particle[] = [];
         for (const pt of particlesRef.current) {
           pt.life += dt;
@@ -254,18 +255,23 @@ export const CombatParticleCanvas: React.FC<{
           pt.x += pt.vx * dt;
           pt.y += pt.vy * dt;
           pt.vy += pt.gravity * dt;
+          if (pt.y > groundY && pt.gravity > 100) {
+            pt.y = groundY;
+            pt.vy = -Math.abs(pt.vy) * 0.42;
+            pt.vx *= 0.72;
+          }
           pt.vx *= 0.96;
           pt.rot += pt.vRot * dt;
 
           const alpha = Math.max(0, 1 - Math.pow(t, 1.6));
-          const sz = Math.max(1.2, pt.size * (1 - t * 0.55));
+          const sz = Math.max(1.5, Math.round(pt.size * (1 - t * 0.55)));
           ctx.save();
           ctx.globalAlpha = alpha;
-          ctx.translate(pt.x, pt.y);
+          ctx.translate(Math.round(pt.x), Math.round(pt.y));
           ctx.rotate(pt.rot);
           ctx.fillStyle = pt.color;
           ctx.shadowColor = pt.glow;
-          ctx.shadowBlur = 8;
+          ctx.shadowBlur = 6;
 
           if (pt.shape === 'shard' || pt.shape === 'crystal' || pt.shape === 'ray') {
             ctx.beginPath();
@@ -284,9 +290,7 @@ export const CombatParticleCanvas: React.FC<{
           } else if (pt.shape === 'stone') {
             ctx.fillRect(-sz * 0.75, -sz * 0.75, sz * 1.5, sz * 1.5);
           } else {
-            ctx.beginPath();
-            ctx.arc(0, 0, sz * 0.75, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.fillRect(-sz * 0.65, -sz * 0.65, sz * 1.3, sz * 1.3);
           }
           ctx.restore();
           nextParts.push(pt);

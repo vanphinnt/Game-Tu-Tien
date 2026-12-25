@@ -184,44 +184,86 @@ export const SupportQiAuraVfx: React.FC<{
   );
 };
 
+import type { SkillImpactKind } from '../data/visualRegistry';
+
 /**
- * Renders HD pixel art elemental impact VFX, spirit-qi vortex, multi-shape scatter
- * particles, shockwave rings, diagonal qi slash streak, and matchup/combo callouts.
+ * Layer 2 — Target Impact Layer:
+ * Renders HD pixel art elemental impact VFX, ground shockwaves, block shield sparks,
+ * multi-shape scatter particles, diagonal qi slash streak, and matchup/combo callouts.
  */
 export const ElementalImpactVfx: React.FC<{
   fxKey: number;
   element: ElementType;
+  impactKind?: SkillImpactKind;
   isCrit?: boolean;
   isCombo?: boolean;
+  isBlocked?: boolean;
   relation?: ElementRelationResult['relation'];
-}> = ({ fxKey, element, isCrit = false, isCombo = false, relation }) => {
+}> = ({
+  fxKey,
+  element,
+  impactKind = 'elemental_burst',
+  isCrit = false,
+  isCombo = false,
+  isBlocked = false,
+  relation,
+}) => {
   const meta = ELEMENT_VFX_REGISTRY[element] ?? ELEMENT_VFX_REGISTRY.Vô;
   const el = meta.palette;
   const relMeta = relation ? RELATION_CALLOUT_META[relation] : null;
   const particles = isCrit || isCombo ? HD_BURST_PARTICLES : HD_BURST_PARTICLES.slice(0, 14);
+  const isGroundImpact = impactKind === 'ground_slam';
 
   return (
     <div
       key={`eimp-${meta.vfxId}-${fxKey}`}
-      className="pointer-events-none absolute -inset-6 z-20 flex items-center justify-center overflow-visible"
+      data-impact-kind={impactKind}
+      className={`pointer-events-none absolute -inset-6 z-20 flex justify-center overflow-visible ${
+        isGroundImpact ? 'items-end pb-2' : 'items-center'
+      }`}
       aria-hidden="true"
     >
       {/* Core luminous flash bloom */}
       <div
         className="animate-qi-core-flash absolute inset-1 rounded-full blur-md"
         style={{
-          background: `radial-gradient(circle, #ffffff 0%, ${el.bright}cc 28%, ${el.glow} 58%, transparent 78%)`,
+          background: isBlocked
+            ? 'radial-gradient(circle, #ffffff 0%, #9ed0fa 32%, rgba(96,181,245,0.45) 62%, transparent 80%)'
+            : `radial-gradient(circle, #ffffff 0%, ${el.bright}cc 28%, ${el.glow} 58%, transparent 78%)`,
         }}
       />
 
+      {/* Block Impact Shield Spark Arc */}
+      {isBlocked && (
+        <div
+          className="animate-qi-shock-ring absolute inset-1 rounded-full border-4 border-[#9ed0fa]"
+          style={{
+            boxShadow: '0 0 22px rgba(96,181,245,0.85), inset 0 0 14px rgba(255,255,255,0.55)',
+          }}
+        />
+      )}
+
       {/* Sweeping diagonal spirit-qi slash streak */}
-      <div
-        className="animate-qi-slash-streak absolute left-1/2 top-1/2 h-1.5 w-[135%] -translate-x-1/2 -translate-y-1/2 rounded-full"
-        style={{
-          background: `linear-gradient(90deg, transparent 0%, ${el.primary} 22%, #ffffff 50%, ${el.bright} 78%, transparent 100%)`,
-          boxShadow: `0 0 16px ${el.primary}, 0 0 6px #ffffff`,
-        }}
-      />
+      {!isGroundImpact && (
+        <div
+          className="animate-qi-slash-streak absolute left-1/2 top-1/2 h-1.5 w-[135%] -translate-x-1/2 -translate-y-1/2 rounded-none"
+          style={{
+            background: `linear-gradient(90deg, transparent 0%, ${el.primary} 22%, #ffffff 50%, ${el.bright} 78%, transparent 100%)`,
+            boxShadow: `0 0 16px ${el.primary}, 0 0 6px #ffffff`,
+          }}
+        />
+      )}
+
+      {/* Ground Impact Dust & Fracture Plate */}
+      {isGroundImpact && (
+        <div
+          className="animate-qi-shock-ring absolute bottom-1 left-1/2 h-6 w-[115%] -translate-x-1/2 rounded-full border-2"
+          style={{
+            borderColor: el.bright,
+            background: `radial-gradient(ellipse, ${el.glow} 0%, transparent 72%)`,
+          }}
+        />
+      )}
 
       {/* Primary HD 40x40 elemental burst artwork */}
       <ElementalBurstArt element={element} />
@@ -230,7 +272,7 @@ export const ElementalImpactVfx: React.FC<{
       <div
         className="animate-qi-shock-ring absolute inset-2 rounded-full border-2"
         style={{
-          borderColor: isCombo ? '#ffe88a' : el.bright,
+          borderColor: isCombo ? '#ffe88a' : isBlocked ? '#9ed0fa' : el.bright,
           boxShadow: `0 0 20px ${isCombo ? 'rgba(255,232,138,0.85)' : el.glow}`,
         }}
       />
