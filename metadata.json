@@ -1,0 +1,8 @@
+{
+  "name": "Nghịch Thiên Tu Tiên V11.5",
+  "description": "Game nhập vai tu tiên 2D theo lượt với thế giới mở, hệ thống 9 đại cảnh giới, NPC tự vận hành, luyện đan, luyện khí, trận pháp, phù lục, ngự thú, tông môn và thiên kiếp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
